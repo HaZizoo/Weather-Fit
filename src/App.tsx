@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { CurrentWeatherCard } from './components/CurrentWeatherCard'
 import { Header } from './components/Header'
 import { SearchBar } from './components/SearchBar'
 import { WardrobeCard } from './components/WardrobeCard'
-import { WeatherErrorCard, WeatherSkeleton } from './components/WeatherStates'
+import {
+  WeatherErrorBanner,
+  WeatherErrorCard,
+  WeatherSkeleton,
+} from './components/WeatherStates'
 import {
   fetchWardrobeRecommendation,
   toAiServiceError,
@@ -11,10 +21,11 @@ import {
   type WardrobeRecommendation,
 } from './services/aiService'
 import {
-  WeatherApiError,
   fetchCurrentWeather,
   toWeatherApiError,
   type CurrentWeather,
+  type WeatherApiError,
+  type WeatherErrorCode,
 } from './services/weatherService'
 
 const DEFAULT_CITY = 'Düsseldorf'
@@ -26,6 +37,29 @@ const todayLabel = new Intl.DateTimeFormat('en-US', {
   day: 'numeric',
 }).format(today)
 const currentYear = today.getFullYear()
+
+function weatherErrorHint(code: WeatherErrorCode | undefined): ReactNode {
+  switch (code) {
+    case 'missing-api-key':
+      return 'Create a .env file in the project root (next to package.json). A VITE_WEATHER_API_KEY entry is ready in .env.example.'
+    case 'invalid-api-key':
+      return (
+        <>
+          Check the key at home.openweathermap.org/api_keys, then restart{' '}
+          <code className="rounded bg-white/70 px-1 py-0.5 font-mono text-[11px] text-slate-800">
+            npm run dev
+          </code>
+          .
+        </>
+      )
+    case 'offline':
+      return 'Weather Fit needs a connection to reach OpenWeatherMap. Reconnect, then retry.'
+    case 'timeout':
+      return 'Slow connections can miss the 10 second limit. Retrying usually helps.'
+    default:
+      return undefined
+  }
+}
 
 function App() {
   const [query, setQuery] = useState(DEFAULT_CITY)
@@ -70,21 +104,8 @@ function App() {
   }, [])
 
   const loadWeather = useCallback(async (rawCity: string) => {
-    const city = rawCity.trim()
-
     abortRef.current?.abort()
     const requestId = ++requestIdRef.current
-
-    if (!city) {
-      setIsLoading(false)
-      setError(
-        new WeatherApiError(
-          'invalid-city',
-          'Enter a city name to check its weather.',
-        ),
-      )
-      return
-    }
 
     const controller = new AbortController()
     abortRef.current = controller
@@ -92,7 +113,8 @@ function App() {
     setError(null)
 
     try {
-      const nextWeather = await fetchCurrentWeather(city, {
+      // City validation lives in weatherService so there is one source of truth.
+      const nextWeather = await fetchCurrentWeather(rawCity, {
         signal: controller.signal,
       })
 
@@ -192,8 +214,8 @@ function App() {
         <div className="mt-7 sm:mt-8">
           <SearchBar
             query={query}
-            notice={error?.message ?? null}
-            isError={Boolean(error)}
+            notice={error && !weather ? error.message : null}
+            isError={Boolean(error) && !weather}
             isLoading={isLoading}
             onQueryChange={setQuery}
             onSearch={handleSearch}
@@ -205,6 +227,15 @@ function App() {
             <WeatherSkeleton />
           ) : weather ? (
             <div key={weather.id} className="space-y-4 sm:space-y-5">
+              {error && (
+                <div className="animate-rise">
+                  <WeatherErrorBanner
+                    message={error.message}
+                    hint={weatherErrorHint(error.code)}
+                    onRetry={isWeatherKeyMissing ? undefined : handleRetry}
+                  />
+                </div>
+              )}
               <div className="animate-rise">
                 <CurrentWeatherCard weather={weather} />
               </div>
@@ -224,11 +255,7 @@ function App() {
                 message={
                   error?.message ?? 'Unable to load the weather right now.'
                 }
-                hint={
-                  isWeatherKeyMissing
-                    ? 'Create a .env file in the project root (next to package.json). A VITE_WEATHER_API_KEY entry is ready in .env.example.'
-                    : undefined
-                }
+                hint={weatherErrorHint(error?.code)}
                 onRetry={isWeatherKeyMissing ? undefined : handleRetry}
               />
             </div>

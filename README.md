@@ -60,58 +60,99 @@ conditions, and get an AI-styled outfit recommendation for the day.
 
 ## Stack
 
-- React 19 + TypeScript
+- React 19 + TypeScript (strict mode)
 - Vite 8
 - Tailwind CSS 4 (via `@tailwindcss/vite`)
 - lucide-react icons
 - OpenWeatherMap Current Weather API
 - Groq Chat Completions API (`openai/gpt-oss-120b`)
 
-## Getting started
+## Data flow
+
+```mermaid
+flowchart TD
+    subgraph Browser["Browser — React 19 + Vite"]
+        UI["SearchBar · CurrentWeatherCard · WardrobeCard"]
+        APP["App.tsx<br/>request lifecycle, abort, retry"]
+        WS["weatherService.ts<br/>validate + normalize"]
+        AI["aiService.ts<br/>strict JSON schema"]
+    end
+
+    OWM["OpenWeatherMap<br/>Current Weather API"]
+    GROQ["Groq LLM<br/>openai/gpt-oss-120b"]
+
+    UI -->|"city name"| APP
+    APP -->|"GET current weather"| WS
+    WS -->|"appid = VITE_WEATHER_API_KEY"| OWM
+    OWM -->|"raw JSON, metric units"| WS
+    WS -->|"CurrentWeather model"| APP
+    APP -->|"weather snapshot"| AI
+    AI -->|"Authorization: Bearer VITE_GROQ_API_KEY"| GROQ
+    GROQ -->|"message + items as JSON"| AI
+    AI -->|"WardrobeRecommendation"| APP
+    APP -->|"render weather + outfit"| UI
+```
+
+Both upstream calls run independently: a slow or failed Groq response never
+hides the live weather that already rendered.
+
+## Environment variables
+
+| Variable              | Required | Read by         | Where to get it                                                       |
+| --------------------- | -------- | --------------- | --------------------------------------------------------------------- |
+| `VITE_WEATHER_API_KEY` | yes      | `weatherService` | [home.openweathermap.org/api_keys](https://home.openweathermap.org/api_keys) |
+| `VITE_GROQ_API_KEY`    | yes      | `aiService`      | [console.groq.com/keys](https://console.groq.com/keys)                 |
+
+### Setup
 
 ```bash
 npm install
-```
-
-Create a local environment file:
-
-```bash
 cp .env.example .env
 ```
 
-Add both keys to `.env`:
+Open `.env` and fill in both values:
 
 ```env
 VITE_WEATHER_API_KEY=your_openweathermap_api_key
 VITE_GROQ_API_KEY=your_groq_api_key
 ```
 
-- Create an OpenWeatherMap key at
-  [home.openweathermap.org/api_keys](https://home.openweathermap.org/api_keys).
-  New keys can take a few minutes to become active.
-- Create a Groq key at
-  [console.groq.com/keys](https://console.groq.com/keys).
+Notes:
 
-Restart `npm run dev` after adding or changing either key.
+- `.env` is git-ignored; only `.env.example` (placeholders, no keys) is
+  committed.
+- Vite reads environment variables when the dev server starts — restart
+  `npm run dev` after adding or changing a key.
+- A brand-new OpenWeatherMap key can take a few minutes to activate. Until it
+  does, the app shows an "OpenWeatherMap rejected the API key" state.
+- `VITE_*` values are inlined into the browser bundle, so they are public.
+  Use free-tier or restricted keys. Never put a personal or paid key in a
+  deployed build; proxy the calls through a server instead.
+- The production build runs without keys (`npm run build` only needs source),
+  and the UI then renders the missing-key setup card instead of crashing.
+
+## Scripts
 
 ```bash
-npm run dev
+npm run dev       # Vite dev server
+npm run typecheck # tsc -b --force (strict mode, no emit)
+npm run lint      # oxlint
+npm run build     # typecheck + production build to dist/
+npm run preview   # serve the production build
 ```
 
-Other scripts:
+## Continuous integration
 
-```bash
-npm run build   # typecheck + production build
-npm run lint    # oxlint
-npm run preview # serve the production build
-```
+`.github/workflows/ci.yml` runs on every push and pull request to `main`:
+`npm ci`, `npm run typecheck`, `npm run lint`, then `npm run build`. Node 22
+is pinned there to match Vite 8 requirements.
 
 ## Project structure
 
 ```
 src/
   App.tsx                        Search, weather, and AI request lifecycles
-  services/weatherService.ts     OpenWeatherMap fetch, validation, errors
+  services/weatherService.ts     OpenWeatherMap fetch, input validation, errors
   services/aiService.ts          Groq outfit request, schema validation, errors
   components/
     Header.tsx                   Logo, title, live-data badge
@@ -125,27 +166,45 @@ src/
 
 - Searches call the OpenWeatherMap Current Weather API through
   `src/services/weatherService.ts`.
-- Responses are validated and normalized into a typed `CurrentWeather` model.
+- Responses are validated and normalized into a typed `CurrentWeather` model;
+  anything unexpected becomes a typed error rather than a broken render.
 - After a successful weather fetch, the app sends that weather snapshot to
   `src/services/aiService.ts`, which calls Groq's OpenAI-compatible chat
   completions endpoint with native `fetch`.
 - Groq is constrained to a strict JSON schema with `message` and `items`
   fields. The result is parsed and validated again in the browser before it is
   rendered.
-- Weather and AI requests have independent loading, error, abort, and retry
-  handling. A slow or failed AI response never hides the live weather.
 - Weather requests time out after 10 seconds; AI requests time out after 20
-  seconds. Outdated requests are cancelled when a new city is searched.
-- AI failures rate-limit, timeout, and network cases are shown inside the
-  wardrobe card without a retry button when the API key is missing.
+  seconds. Outdated requests are cancelled when a new city is searched, and
+  every promise is either awaited or explicitly discarded with `void`.
 - Weather condition IDs select the matching day or night icon.
 
-## API key note
+## Failure states
 
-Vite exposes `VITE_*` variables to the browser bundle, so both keys are public
-by design. That is acceptable for a local portfolio demo, but a production app
-should proxy the OpenWeatherMap and Groq requests through a server so the keys
-stay private.
+| Failure                               | Handled in                    | What the user sees                                                    |
+| ------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| Empty or non-textual city             | `weatherService` (pre-flight) | Inline message; no network request is made                            |
+| City not found (400/404)              | `weatherService`              | "We couldn't find …" with a spelling hint and a retry button           |
+| OpenWeatherMap timeout (>10s)         | `weatherService`              | Timeout message plus a slow-connection hint and retry                 |
+| Auth rejected (401/403)               | both services                 | Message pointing at the matching `VITE_*` key and how to fix it        |
+| No key configured                     | both services                 | Setup card with `.env` instructions; retry is hidden                  |
+| Groq rate limit (429)                 | `aiService`                   | Rate-limit message; exact wait when `Retry-After` is readable, generic guidance otherwise |
+| Offline / unreachable host            | both services                 | "You appear to be offline…" state instead of a generic network error  |
+| Malformed payload                     | both services                 | "Unexpected format" state; previous content stays on screen           |
+
+When live weather is already on screen, a failed search keeps it visible: a
+compact banner with the message, its hint, and a Retry button appears above the
+weather cards, and the search bar falls back to its neutral status line so the
+failure is not announced twice.
+
+The AI card always fails gracefully on its own: weather stays visible and only
+the wardrobe panel switches to its error state.
+
+> **Rate-limit waits:** Groq sends `Retry-After` with 429 responses, but browsers
+> only expose response headers listed in `Access-Control-Expose-Headers`. When
+> that header is readable the card shows the exact wait time (in seconds, or in
+> minutes for long windows); when it is not, the card falls back to generic
+> rate-limit guidance. Both cases keep the weather on screen and offer a retry.
 
 Weather data by [OpenWeatherMap](https://openweathermap.org/). AI styling by
 [Groq](https://groq.com/).
