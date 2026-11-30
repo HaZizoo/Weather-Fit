@@ -1,4 +1,5 @@
-import { CloudOff, Info, RefreshCw } from 'lucide-react'
+import { CloudOff, Info, RefreshCw, TriangleAlert } from 'lucide-react'
+import type { ReactNode } from 'react'
 
 export function WeatherSkeleton() {
   return (
@@ -70,8 +71,54 @@ export function WeatherSkeleton() {
 
 type WeatherErrorCardProps = {
   message: string
-  hint?: string
+  hint?: ReactNode
   onRetry?: () => void
+}
+
+/**
+ * Compact failure notice for a search that failed while an earlier city's
+ * weather is still on screen. The full error card is reserved for the case
+ * where there is nothing to show at all.
+ */
+export function WeatherErrorBanner({
+  message,
+  hint,
+  onRetry,
+}: WeatherErrorCardProps) {
+  return (
+    <section
+      role="alert"
+      className="flex flex-col gap-3 rounded-2xl border border-rose-200/80 bg-rose-50/80 px-4 py-3.5 shadow-sm sm:flex-row sm:items-center sm:gap-4"
+    >
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white text-rose-600 ring-1 ring-inset ring-rose-100">
+        <TriangleAlert
+          className="size-4"
+          strokeWidth={1.9}
+          aria-hidden="true"
+        />
+      </span>
+
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-rose-900">{message}</p>
+        {hint && (
+          <p className="mt-1 text-pretty text-xs leading-relaxed text-rose-700">
+            {hint}
+          </p>
+        )}
+      </div>
+
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 self-start rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white transition hover:bg-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white active:translate-y-px sm:self-auto"
+        >
+          <RefreshCw className="size-3.5" aria-hidden="true" />
+          Retry
+        </button>
+      )}
+    </section>
+  )
 }
 
 export function WeatherErrorCard({

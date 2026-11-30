@@ -142,7 +142,22 @@ type WardrobeErrorProps = {
   onRetry?: () => void
 }
 
+function wardrobeErrorHint(error: AiServiceError): string | null {
+  switch (error.code) {
+    case 'rate-limited':
+      return 'Groq caps AI requests per minute. Waiting a few seconds before retrying usually works.'
+    case 'offline':
+      return 'Reconnect to the internet, then retry to restyle this outfit.'
+    case 'timeout':
+      return 'The outfit request hit its 20 second limit. Retrying often succeeds.'
+    default:
+      return null
+  }
+}
+
 function WardrobeError({ error, onRetry }: WardrobeErrorProps) {
+  const hint = wardrobeErrorHint(error)
+
   return (
     <div
       role="alert"
@@ -159,6 +174,12 @@ function WardrobeError({ error, onRetry }: WardrobeErrorProps) {
           <p className="mt-1.5 text-pretty text-sm leading-relaxed text-slate-300">
             {error.message}
           </p>
+
+          {hint && (
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              {hint}
+            </p>
+          )}
 
           {onRetry && (
             <button

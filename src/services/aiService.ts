@@ -10,6 +10,7 @@ export type AiErrorCode =
   | 'rate-limited'
   | 'timeout'
   | 'network'
+  | 'offline'
   | 'server'
   | 'invalid-response'
   | 'unknown'
@@ -64,6 +65,42 @@ const WARDROBE_SCHEMA = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function isOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine
+}
+
+/**
+ * Groq sends `Retry-After` with 429 responses. It can be either a delay in
+ * seconds or an HTTP date, so accept both. The value is returned unclamped so
+ * long windows (for example a daily quota reset) are reported honestly.
+ */
+function readRetryAfterSeconds(header: string | null): number | null {
+  if (!header) return null
+
+  const seconds = Number(header)
+
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.ceil(seconds)
+  }
+
+  const retryAt = Date.parse(header)
+
+  if (!Number.isNaN(retryAt)) {
+    const delta = Math.ceil((retryAt - Date.now()) / 1000)
+    if (delta > 0) return delta
+  }
+
+  return null
+}
+
+function formatWait(seconds: number): string {
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'}`
+
+  const minutes = Math.ceil(seconds / 60)
+
+  return `${minutes} minute${minutes === 1 ? '' : 's'}`
 }
 
 function invalidResponse(): AiServiceError {
@@ -153,7 +190,10 @@ function parseRecommendation(content: string): WardrobeRecommendation {
   }
 }
 
-function errorForStatus(status: number): AiServiceError {
+function errorForStatus(
+  status: number,
+  retryAfterSeconds: number | null,
+): AiServiceError {
   if (status === 401 || status === 403) {
     return new AiServiceError(
       'invalid-api-key',
@@ -164,7 +204,11 @@ function errorForStatus(status: number): AiServiceError {
   if (status === 429) {
     return new AiServiceError(
       'rate-limited',
-      'The AI stylist is receiving too many requests. Wait a moment and try again.',
+      retryAfterSeconds
+        ? `Groq is rate-limiting the AI stylist. Try again in about ${formatWait(
+            retryAfterSeconds,
+          )}.`
+        : 'Groq is rate-limiting the AI stylist. Wait a moment, then try again.',
     )
   }
 
@@ -247,7 +291,12 @@ export async function fetchWardrobeRecommendation(
       signal: controller.signal,
     })
 
-    if (!response.ok) throw errorForStatus(response.status)
+    if (!response.ok) {
+      throw errorForStatus(
+        response.status,
+        readRetryAfterSeconds(response.headers.get('retry-after')),
+      )
+    }
 
     let payload: unknown
 
@@ -267,7 +316,14 @@ export async function fetchWardrobeRecommendation(
     if (didTimeout) {
       throw new AiServiceError(
         'timeout',
-        'The AI stylist took too long to respond. Check your connection and try again.',
+        'The AI stylist took too long to respond. Your weather is still current — try styling again.',
+      )
+    }
+
+    if (!isOnline()) {
+      throw new AiServiceError(
+        'offline',
+        'You appear to be offline. Reconnect to the internet and try styling again.',
       )
     }
 

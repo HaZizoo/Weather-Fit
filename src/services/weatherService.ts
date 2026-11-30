@@ -1,5 +1,7 @@
 const API_URL = 'https://api.openweathermap.org/data/2.5/weather'
 const REQUEST_TIMEOUT_MS = 10_000
+const MAX_CITY_LENGTH = 85
+const LETTER_PATTERN = /\p{L}/u
 
 export type WeatherKind =
   | 'clear'
@@ -18,6 +20,7 @@ export type WeatherErrorCode =
   | 'invalid-api-key'
   | 'rate-limited'
   | 'network'
+  | 'offline'
   | 'timeout'
   | 'server'
   | 'invalid-response'
@@ -80,6 +83,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine
+}
+
+/**
+ * Rejects input the API can only answer with an opaque 400/404, so a typo in the
+ * search box never costs a round trip.
+ */
+function assertValidCity(rawCity: string): string {
+  const cityName = rawCity.trim()
+
+  if (!cityName) {
+    throw new WeatherApiError(
+      'invalid-city',
+      'Enter a city name to check its weather.',
+    )
+  }
+
+  if (!LETTER_PATTERN.test(cityName)) {
+    throw new WeatherApiError(
+      'invalid-city',
+      'That doesn’t look like a city name. Try a name made of letters, such as “Lisbon” or “Osaka”.',
+    )
+  }
+
+  if (cityName.length > MAX_CITY_LENGTH) {
+    throw new WeatherApiError(
+      'invalid-city',
+      'That city name is too long. Trim it down to a name or a name plus country, such as “Springfield, US”.',
+    )
+  }
+
+  return cityName
 }
 
 function isOpenWeatherResponse(value: unknown): value is OpenWeatherResponse {
@@ -227,14 +265,7 @@ export async function fetchCurrentWeather(
   city: string,
   options: { signal?: AbortSignal } = {},
 ): Promise<CurrentWeather> {
-  const cityName = city.trim()
-
-  if (!cityName) {
-    throw new WeatherApiError(
-      'invalid-city',
-      'Enter a city name to check its weather.',
-    )
-  }
+  const cityName = assertValidCity(city)
 
   const apiKey = import.meta.env.VITE_WEATHER_API_KEY?.trim()
 
@@ -306,7 +337,14 @@ export async function fetchCurrentWeather(
     if (didTimeout) {
       throw new WeatherApiError(
         'timeout',
-        'The weather request took too long. Check your connection and try again.',
+        'OpenWeatherMap didn’t answer within 10 seconds. Check your connection and try again.',
+      )
+    }
+
+    if (!isOnline()) {
+      throw new WeatherApiError(
+        'offline',
+        'You appear to be offline. Reconnect to the internet and try again.',
       )
     }
 
